@@ -10,16 +10,22 @@ A modular, **paper-money-only** trading strategy research, options simulation, a
    - Test and compare multiple strategies side-by-side over any historical date range on real market data (`yfinance` zero-key default or `alpaca-py`).
    - Built-in strategies: `sma_crossover`, `rsi_mean_reversion`, `macd_momentum`, `bollinger_breakout`, `ai_committee`, and `buy_and_hold`.
    - Full tearsheet: Total Return, CAGR, Sharpe, Sortino, Max Drawdown, Win Rate, Profit Factor, Equity Curve, and Trade Ledger.
-2. **"What-If" Options & Equity Interval Simulator**
-   - Replay hypothetical stock trades (`LONG` / `SHORT` with stop-loss & take-profit) over any historical window.
-   - Simulate single-leg & multi-leg options (`long_call`, `long_put`, `short_put`, `bull_call_spread`, `bear_put_spread`, `long_straddle`, `iron_condor`) with Black-Scholes pricing, daily Greeks evolution (Delta, Gamma, Theta, Vega), and expiration payoff diagrams.
-3. **Multi-Agent AI Research & Risk Committee**
-   - Pre-computes all technical indicators & volatility in Python before prompting.
-   - Runs **Technical**, **Fundamentals**, and **News/Sentiment** analysts → **Bull vs. Bear Pressure Test Debate** → **Deterministic Risk Manager** (hard allocation caps & stop-loss).
-   - Supports **Gemini**, **OpenAI**, **Anthropic**, **Ollama**, and a zero-key deterministic **`mock`** mode.
-4. **Alpaca Paper Trading & MCP Integration**
-   - Hard-locked `paper=True` Alpaca broker adapter (`alpaca-py`) for live paper portfolio monitoring, option contract discovery, and paper order submission.
-   - Ready-to-use `mcp/mcp_config.example.json` for connecting [`alpacahq/alpaca-mcp-server`](https://github.com/alpacahq/alpaca-mcp-server) to Claude Desktop, Cursor, or Antigravity.
+2. **Portfolio-Level Multi-Ticker Backtesting & Rotation**
+   - Backtest asset baskets (e.g., `SPY, QQQ, TLT, GLD, NVDA`) with `momentum_rotation`, `equal_weight`, or `inverse_volatility` rebalancing and interactive correlation heatmaps.
+3. **Options Lab: 2D Scenario Heatmap (IV Crush), What-If & Recurring Wheel / Iron Condor Backtester**
+   - **2D Options Heatmap:** OptionStrat-style `Price × Time` PnL matrix with an **IV Crush / Expansion** slider.
+   - **Recurring Options Backtester:** Roll multi-cycle `wheel` (CSP → assignment → Covered Call), `covered_call`, `iron_condor`, `cash_secured_put`, and `bull_call_spread` strategies across full historical intervals.
+   - **What-If Simulator:** Replay single equity or options trades with daily Greeks evolution and expiration payoff diagrams.
+4. **Walk-Forward Optimization & Parameter Sweep**
+   - Sweeps strategy parameter grids on an In-Sample train split and validates winners on an unseen Out-of-Sample test split with automatic overfitting detection.
+5. **No-Code / Natural-Language Custom Strategy Builder**
+   - Safely compile plain-English rules (zero `eval()`/`exec()`) like `"Buy when RSI < 35 and price > 50 SMA, exit when RSI > 70, take profit 15%, stop loss 6%"` and backtest immediately.
+6. **Persistent Experiment Journal & Leaderboard (SQLite)**
+   - Automatically logs runs to `data_cache/trading_journal.db` with a sortable strategy leaderboard.
+7. **Multi-Agent AI Research & Risk Committee**
+   - Pre-computes all technical indicators & volatility in Python before prompting, runs Technical/Fundamentals/Sentiment analysts → Bull vs. Bear Debate → Deterministic Risk Manager (`gemini`, `openai`, `anthropic`, `ollama`, or zero-key `mock`).
+8. **Alpaca Paper Trading & MCP Integration**
+   - Hard-locked `paper=True` Alpaca broker adapter (`alpaca-py`) with order quantity caps, optional `ALLOWED_SYMBOLS`, optional `X-API-Key` auth, and ready-to-use `mcp/mcp_config.example.json` for [`alpacahq/alpaca-mcp-server`](https://github.com/alpacahq/alpaca-mcp-server).
 
 ## Quickstart
 

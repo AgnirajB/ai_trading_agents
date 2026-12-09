@@ -15,15 +15,27 @@ from trading_platform.data import get_data_provider
 from trading_platform.engine import (
     compare_strategies,
     run_backtest,
+    run_portfolio_backtest,
+    run_recurring_options_backtest,
+    run_walk_forward_sweep,
     simulate_what_if_equity,
     simulate_what_if_options,
 )
+from trading_platform.engine.optimizer import OptimizeMetric
+from trading_platform.engine.options_backtester import RecurringOptionStrategy
+from trading_platform.engine.portfolio import PortfolioMode
 from trading_platform.execution import AlpacaPaperBroker
 from trading_platform.indicators import compute_indicators
+from trading_platform.options import build_option_structure, generate_options_heatmap
 from trading_platform.options.structures import OptionStructurePreset
 from trading_platform.risk import RiskConfig
+from trading_platform.storage import ExperimentJournal
 from trading_platform.strategies import list_strategies
 from trading_platform.strategies.ai_committee import run_ai_committee
+from trading_platform.strategies.custom_rules import (
+    CustomRuleStrategy,
+    parse_natural_language_rule,
+)
 
 _TICKER_RE = re.compile(r"^[A-Za-z0-9.\-^]{1,21}$")
 
@@ -138,6 +150,69 @@ class PaperOrderRequest(BaseModel):
     @classmethod
     def check_symbol(cls, v: str) -> str:
         return _validate_symbol(v)
+
+
+class PortfolioBacktestRequest(BaseModel):
+    symbols: list[str] = Field(
+        default_factory=lambda: ["SPY", "QQQ", "TLT", "GLD"], min_length=2, max_length=20
+    )
+    start_date: str = "2024-01-01"
+    end_date: str = "2025-01-01"
+    mode: PortfolioMode = "momentum_rotation"
+    top_n: int = Field(default=2, ge=1, le=20)
+    rebalance_every_n_days: int = Field(default=21, ge=1, le=252)
+    lookback_days: int = Field(default=63, ge=5, le=252)
+    initial_capital: float = Field(default=100_000.0, gt=0, le=100_000_000.0)
+
+    @field_validator("symbols")
+    @classmethod
+    def check_symbols(cls, v: list[str]) -> list[str]:
+        return [_validate_symbol(s) for s in v]
+
+    @model_validator(mode="after")
+    def check_dates(self):
+        _validate_date_range(self.start_date, self.end_date)
+        return self
+
+
+class OptionsHeatmapRequest(BaseModel):
+    preset: OptionStructurePreset = "iron_condor"
+    spot_price: float = Field(gt=0, le=100_000.0)
+    expiry_days: int = Field(default=30, ge=1, le=365)
+    contracts: int = Field(default=1, ge=1, le=100)
+    entry_iv: float = Field(default=0.35, gt=0.01, le=5.0)
+    iv_shift_pct: float = Field(default=-0.25, ge=-0.90, le=3.0)
+    width_pct: float = Field(default=0.05, gt=0.01, le=0.30)
+
+
+class RecurringOptionsRequest(_DateRangeSymbolRequest):
+    strategy_type: RecurringOptionStrategy = "iron_condor"
+    initial_capital: float = Field(default=100_000.0, gt=0, le=100_000_000.0)
+    dte: int = Field(default=30, ge=5, le=180)
+    contracts: int = Field(default=1, ge=1, le=50)
+    width_pct: float = Field(default=0.05, gt=0.01, le=0.30)
+    profit_target_pct: float = Field(default=0.50, ge=0.0, le=5.0)
+    stop_loss_pct: float = Field(default=1.00, ge=0.0, le=5.0)
+
+
+class WalkForwardRequest(_DateRangeSymbolRequest):
+    strategy_id: str = "sma_crossover"
+    param_grid: dict[str, list[Any]] = Field(
+        default_factory=lambda: {"fast_window": [5, 10, 20], "slow_window": [30, 50]}
+    )
+    train_ratio: float = Field(default=0.70, ge=0.30, le=0.90)
+    metric: OptimizeMetric = "sharpe_ratio"
+    initial_capital: float = Field(default=100_000.0, gt=0, le=100_000_000.0)
+
+
+class CustomRuleBacktestRequest(_DateRangeSymbolRequest):
+    rule_text: str = Field(
+        default="Buy when RSI < 35 and price > 50 SMA, exit when RSI > 70, take profit 15%, stop loss 5%",
+        min_length=5,
+        max_length=500,
+    )
+    strategy_name: str = "custom_nl_strategy"
+    initial_capital: float = Field(default=100_000.0, gt=0, le=100_000_000.0)
 
 
 def _safe_http_error(exc: Exception) -> HTTPException:
@@ -283,3 +358,142 @@ def post_paper_order(req: PaperOrderRequest):
         )
     except Exception as exc:
         raise _safe_http_error(exc) from exc
+
+
+@app.post("/portfolio/backtest")
+def post_portfolio_backtest(req: PortfolioBacktestRequest):
+    try:
+        res = run_portfolio_backtest(
+            symbols=req.symbols,
+            start_date=req.start_date,
+            end_date=req.end_date,
+            mode=req.mode,
+            top_n=req.top_n,
+            rebalance_every_n_days=req.rebalance_every_n_days,
+            lookback_days=req.lookback_days,
+            initial_capital=req.initial_capital,
+        )
+        ExperimentJournal().log_experiment(
+            run_type="portfolio",
+            symbol=",".join(req.symbols),
+            strategy_name=req.mode,
+            start_date=res.start_date,
+            end_date=res.end_date,
+            total_return_pct=res.metrics.total_return_pct,
+            sharpe_ratio=res.metrics.sharpe_ratio,
+            max_drawdown_pct=res.metrics.max_drawdown_pct,
+            total_trades=res.metrics.total_trades,
+            payload={"symbols": req.symbols, "top_n": req.top_n},
+        )
+        return res
+    except Exception as exc:
+        raise _safe_http_error(exc) from exc
+
+
+@app.post("/options/heatmap")
+def post_options_heatmap(req: OptionsHeatmapRequest):
+    try:
+        _, legs = build_option_structure(
+            preset=req.preset,
+            spot_price=req.spot_price,
+            expiry_days=req.expiry_days,
+            contracts=req.contracts,
+            implied_volatility=req.entry_iv,
+            width_pct=req.width_pct,
+        )
+        return generate_options_heatmap(
+            legs=legs,
+            spot=req.spot_price,
+            entry_iv=req.entry_iv,
+            iv_shift_pct=req.iv_shift_pct,
+        )
+    except Exception as exc:
+        raise _safe_http_error(exc) from exc
+
+
+@app.post("/options/backtest")
+def post_options_backtest(req: RecurringOptionsRequest):
+    try:
+        res = run_recurring_options_backtest(
+            symbol=req.symbol,
+            strategy_type=req.strategy_type,
+            start_date=req.start_date,
+            end_date=req.end_date,
+            initial_capital=req.initial_capital,
+            dte=req.dte,
+            contracts=req.contracts,
+            width_pct=req.width_pct,
+            profit_target_pct=req.profit_target_pct,
+            stop_loss_pct=req.stop_loss_pct,
+        )
+        ExperimentJournal().log_experiment(
+            run_type="recurring_options",
+            symbol=req.symbol,
+            strategy_name=res.strategy_name,
+            start_date=res.start_date,
+            end_date=res.end_date,
+            total_return_pct=res.metrics.total_return_pct,
+            sharpe_ratio=res.metrics.sharpe_ratio,
+            max_drawdown_pct=res.metrics.max_drawdown_pct,
+            total_trades=res.metrics.total_trades,
+            payload=res.parameters,
+        )
+        return res
+    except Exception as exc:
+        raise _safe_http_error(exc) from exc
+
+
+@app.post("/optimize/walk-forward")
+def post_walk_forward(req: WalkForwardRequest):
+    try:
+        return run_walk_forward_sweep(
+            symbol=req.symbol,
+            strategy_id=req.strategy_id,
+            param_grid=req.param_grid,
+            start_date=req.start_date,
+            end_date=req.end_date,
+            train_ratio=req.train_ratio,
+            initial_capital=req.initial_capital,
+            metric=req.metric,
+        )
+    except Exception as exc:
+        raise _safe_http_error(exc) from exc
+
+
+@app.post("/strategies/custom-rule")
+def post_custom_rule_backtest(req: CustomRuleBacktestRequest):
+    try:
+        spec = parse_natural_language_rule(req.rule_text, name=req.strategy_name)
+        strat = CustomRuleStrategy(spec)
+        res = run_backtest(
+            symbol=req.symbol,
+            strategy=strat,
+            start_date=req.start_date,
+            end_date=req.end_date,
+            initial_capital=req.initial_capital,
+        )
+        ExperimentJournal().log_experiment(
+            run_type="custom_rule",
+            symbol=req.symbol,
+            strategy_name=spec.name,
+            start_date=res.start_date,
+            end_date=res.end_date,
+            total_return_pct=res.metrics.total_return_pct,
+            sharpe_ratio=res.metrics.sharpe_ratio,
+            max_drawdown_pct=res.metrics.max_drawdown_pct,
+            total_trades=res.metrics.total_trades,
+            payload={"rule_text": req.rule_text},
+        )
+        return {"parsed_spec": spec, "backtest": res}
+    except Exception as exc:
+        raise _safe_http_error(exc) from exc
+
+
+@app.get("/journal/leaderboard")
+def get_journal_leaderboard(sort_by: str = "sharpe_ratio", limit: int = 20):
+    return ExperimentJournal().get_leaderboard(sort_by=sort_by, limit=limit)
+
+
+@app.get("/journal/experiments")
+def get_journal_experiments(limit: int = 50, run_type: Optional[str] = None):
+    return ExperimentJournal().list_experiments(limit=limit, run_type=run_type)

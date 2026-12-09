@@ -16,6 +16,7 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     # Moving averages
     out["sma_20"] = close.rolling(window=20, min_periods=1).mean()
     out["sma_50"] = close.rolling(window=50, min_periods=1).mean()
+    out["sma_200"] = close.rolling(window=200, min_periods=1).mean()
     out["ema_12"] = close.ewm(span=12, adjust=False).mean()
     out["ema_26"] = close.ewm(span=26, adjust=False).mean()
 
