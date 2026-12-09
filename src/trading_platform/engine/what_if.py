@@ -7,6 +7,7 @@ Answers questions like:
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 import numpy as np
@@ -24,7 +25,10 @@ from trading_platform.options import (
     estimate_realized_volatility,
     price_option_legs,
 )
-from trading_platform.options.structures import OptionStructurePreset
+from trading_platform.options.structures import (
+    OptionStructurePreset,
+    compute_option_capital_at_risk,
+)
 
 
 def simulate_what_if_equity(
@@ -141,10 +145,19 @@ def simulate_what_if_options(
 
     Uses real historical underlying OHLCV bars and Black-Scholes-Merton Greeks mark-to-market.
     """
+    pre_entry_closes: pd.Series | None = None
     if bars is None:
-        df = get_data_provider().get_historical_bars(
-            symbol=symbol, start_date=start_date, end_date=end_date, timeframe="1d"
+        provider = get_data_provider()
+        # Fetch 45 calendar days before start_date to estimate entry IV without look-ahead bias
+        lookback_start = (
+            datetime.fromisoformat(start_date) - timedelta(days=45)
+        ).date().isoformat()
+        full_df = provider.get_historical_bars(
+            symbol=symbol, start_date=lookback_start, end_date=end_date, timeframe="1d"
         )
+        start_ts = pd.Timestamp(start_date)
+        pre_entry_closes = full_df.loc[full_df.index < start_ts, "close"]
+        df = full_df.loc[full_df.index >= start_ts].copy()
     else:
         df = bars.copy()
 
@@ -153,7 +166,13 @@ def simulate_what_if_options(
 
     entry_ts = df.index[0]
     entry_spot = float(df["close"].iloc[0])
-    est_iv = implied_volatility or estimate_realized_volatility(df["close"], window=20)
+    if implied_volatility is not None:
+        est_iv = implied_volatility
+    elif pre_entry_closes is not None and len(pre_entry_closes) >= 5:
+        est_iv = estimate_realized_volatility(pre_entry_closes, window=20)
+    else:
+        # Avoid peeking at future bars when custom offline bars lack pre-entry history
+        est_iv = 0.30
 
     if custom_legs:
         legs = custom_legs
@@ -171,10 +190,12 @@ def simulate_what_if_options(
         max_dte = expiry_days
 
     entry_pricing = price_option_legs(
-        legs=legs, spot=entry_spot, days_remaining=max_dte, default_iv=est_iv
+        legs=legs, spot=entry_spot, elapsed_days=0, default_iv=est_iv
     )
     initial_value = entry_pricing["value"]  # >0 = debit paid, <0 = net credit received
-    capital_at_risk = max(abs(initial_value), entry_spot * 100.0 * 0.10 * contracts)
+    capital_at_risk = compute_option_capital_at_risk(
+        legs=legs, initial_value=initial_value, spot=entry_spot
+    )
 
     timeline: list[OptionTimelinePoint] = []
     max_profit = 0.0
@@ -190,14 +211,20 @@ def simulate_what_if_options(
         elapsed_days = int((ts - entry_ts).days)
         dte = max(max_dte - elapsed_days, 0)
 
-        # Estimate rolling IV gently anchored to entry IV when user didn't override
-        rolling_iv = (
-            implied_volatility
-            if implied_volatility is not None
-            else (0.65 * est_iv + 0.35 * estimate_realized_volatility(df["close"].iloc[: idx + 1]))
-        )
+        # Estimate rolling IV strictly using past prices up to current bar (no look-ahead)
+        if implied_volatility is not None:
+            rolling_iv = implied_volatility
+        else:
+            past_closes = (
+                pd.concat([pre_entry_closes, df["close"].iloc[: idx + 1]])
+                if pre_entry_closes is not None and not pre_entry_closes.empty
+                else df["close"].iloc[: idx + 1]
+            )
+            rolling_iv = 0.65 * est_iv + 0.35 * estimate_realized_volatility(
+                past_closes, fallback=est_iv
+            )
         pricing = price_option_legs(
-            legs=legs, spot=spot, days_remaining=dte, default_iv=rolling_iv
+            legs=legs, spot=spot, elapsed_days=elapsed_days, default_iv=rolling_iv
         )
         curr_val = pricing["value"]
         pnl = curr_val - initial_value

@@ -195,22 +195,30 @@ def build_option_structure(
 def price_option_legs(
     legs: list[OptionLegSpec],
     spot: float,
-    days_remaining: int,
-    default_iv: float,
+    days_remaining: int | None = None,
+    default_iv: float = 0.30,
     risk_free_rate: float = 0.045,
+    elapsed_days: int | None = None,
 ) -> dict[str, float]:
-    """Price a multi-leg option position (100 shares multiplier per contract)."""
+    """Price a multi-leg option position (100 shares multiplier per contract).
+
+    If `elapsed_days` is provided, each leg uses its own remaining DTE
+    (`max(leg.expiry_days - elapsed_days, 0)`), enabling calendar/diagonal spreads.
+    """
     total_value = 0.0
     net_delta = 0.0
     net_gamma = 0.0
     net_theta = 0.0
     net_vega = 0.0
 
-    t_years = max(days_remaining, 0) / 365.0
-
     for leg in legs:
         sign = 1.0 if leg.side == OptionSide.LONG else -1.0
         iv = leg.implied_volatility if leg.implied_volatility is not None else default_iv
+        if elapsed_days is not None:
+            leg_dte = max(leg.expiry_days - elapsed_days, 0)
+        else:
+            leg_dte = max(days_remaining if days_remaining is not None else leg.expiry_days, 0)
+        t_years = leg_dte / 365.0
         greeks = black_scholes_greeks(
             spot=spot,
             strike=leg.strike,
@@ -233,3 +241,43 @@ def price_option_legs(
         "theta": round(net_theta, 3),
         "vega": round(net_vega, 3),
     }
+
+
+def compute_option_capital_at_risk(
+    legs: list[OptionLegSpec], initial_value: float, spot: float
+) -> float:
+    """Compute realistic capital-at-risk denominator for option return % calculations.
+
+    - Net debit trades (long call/put, debit spreads, straddles): max risk is the debit paid
+      (unless there is an uncovered short leg).
+    - Defined-risk credit spreads / iron condors: max risk is max wing width minus credit received.
+    - Naked/cash-secured short put: collateral is strike * 100 * contracts minus credit.
+    """
+    short_legs = [leg for leg in legs if leg.side == OptionSide.SHORT]
+    long_legs = [leg for leg in legs if leg.side == OptionSide.LONG]
+
+    # Pure long / debit structures with no short legs
+    if not short_legs:
+        return max(abs(initial_value), 1.0)
+
+    # Defined-risk spreads (balanced long and short legs of same type)
+    if len(short_legs) == len(long_legs):
+        call_strikes = sorted(leg.strike for leg in legs if leg.option_type == OptionType.CALL)
+        put_strikes = sorted(leg.strike for leg in legs if leg.option_type == OptionType.PUT)
+        max_width = 0.0
+        if len(call_strikes) >= 2:
+            max_width = max(max_width, call_strikes[-1] - call_strikes[0])
+        if len(put_strikes) >= 2:
+            max_width = max(max_width, put_strikes[-1] - put_strikes[0])
+        max_contracts = max(leg.contracts for leg in legs)
+        if initial_value > 0:
+            # Debit spread: max loss is debit paid
+            return max(initial_value, 1.0)
+        # Credit spread / Iron Condor: max loss = wing width * 100 * contracts - credit received
+        credit = abs(initial_value)
+        spread_risk = max_width * 100.0 * max_contracts - credit
+        return max(spread_risk, credit, 1.0)
+
+    # Uncovered / cash-secured short option fallback
+    short_collateral = sum(leg.strike * 100.0 * leg.contracts for leg in short_legs)
+    return max(short_collateral - max(-initial_value, 0.0), spot * 100.0 * 0.20, 1.0)

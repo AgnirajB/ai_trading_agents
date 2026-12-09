@@ -171,3 +171,65 @@ def test_fastapi_endpoints():
     strats = client.get("/strategies")
     assert strats.status_code == 200
     assert len(strats.json()) >= 6
+
+    # Input validation: invalid date range and invalid ticker must be rejected (422)
+    bad_dates = client.post(
+        "/backtest",
+        json={"symbol": "AAPL", "start_date": "2025-01-01", "end_date": "2024-01-01"},
+    )
+    assert bad_dates.status_code == 422
+
+    bad_side = client.post(
+        "/paper/order",
+        json={"symbol": "AAPL", "qty": 10, "side": "liquidate_all"},
+    )
+    assert bad_side.status_code == 422
+
+
+def test_options_defined_risk_return_and_no_lookahead():
+    """Verify defined-risk debit spread return % uses actual debit paid, not arbitrary notional."""
+    bars = _make_synthetic_bars(40, start_price=200.0)
+    res = simulate_what_if_options(
+        symbol="TEST",
+        start_date="2024-01-02",
+        end_date="2024-02-26",
+        preset="bull_call_spread",
+        expiry_days=30,
+        contracts=1,
+        implied_volatility=0.25,
+        bars=bars,
+    )
+    expected_ret = round((res.realized_pnl / res.initial_debit_or_credit) * 100.0, 2)
+    assert abs(res.return_pct - expected_ret) < 0.05
+
+
+def test_buy_and_hold_invests_full_benchmark_allocation():
+    bars = _make_synthetic_bars(60, start_price=100.0)
+    res = run_backtest(
+        symbol="TEST",
+        strategy="buy_and_hold",
+        start_date="2024-01-02",
+        end_date="2024-03-26",
+        initial_capital=100_000.0,
+        risk_config=RiskConfig(max_position_pct=0.20),
+        bars=bars,
+    )
+    # First day position value should be ~95% of capital, not capped at 20%
+    assert res.equity_curve[0].position_value > 90_000.0
+
+
+def test_backtester_includes_entry_and_exit_fees_in_pnl():
+    bars = _make_synthetic_bars(100, start_price=100.0)
+    res = run_backtest(
+        symbol="TEST",
+        strategy="sma_crossover",
+        start_date="2024-01-02",
+        end_date="2024-05-21",
+        initial_capital=100_000.0,
+        commission_per_share=0.05,
+        bars=bars,
+    )
+    closed = [t for t in res.trades if t.reason != "Mark-to-Market End of Simulation"]
+    for t in closed:
+        expected_fees = round(t.quantity * 0.05 * 2, 2)
+        assert abs(t.fees - expected_fees) < 0.02

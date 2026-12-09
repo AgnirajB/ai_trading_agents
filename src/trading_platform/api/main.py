@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+import hmac
+import re
+from datetime import date
+from typing import Any, Literal, Optional
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from trading_platform.config import get_settings
 from trading_platform.data import get_data_provider
@@ -22,28 +25,66 @@ from trading_platform.risk import RiskConfig
 from trading_platform.strategies import list_strategies
 from trading_platform.strategies.ai_committee import run_ai_committee
 
+_TICKER_RE = re.compile(r"^[A-Za-z0-9.\-^]{1,21}$")
+
 app = FastAPI(
     title="AI Paper Trading & Strategy Simulation Platform",
-    version="0.1.0",
+    version="0.1.1",
     description="Paper-money-only backtesting, options what-if simulation, multi-agent AI committee, and Alpaca paper trading.",
 )
 
 
-class BacktestRequest(BaseModel):
+def _require_paper_api_auth(x_api_key: Optional[str] = Header(default=None)) -> None:
+    """Enforce constant-time X-API-Key authentication when API_AUTH_TOKEN is configured."""
+    token = get_settings().api_auth_token.strip()
+    if token and not hmac.compare_digest(x_api_key or "", token):
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key header.")
+
+
+def _validate_symbol(v: str) -> str:
+    clean = v.strip().upper()
+    if not _TICKER_RE.match(clean):
+        raise ValueError(f"Invalid symbol format: '{v}'")
+    return clean
+
+
+def _validate_date_range(start_date: str, end_date: str) -> None:
+    try:
+        s = date.fromisoformat(start_date)
+        e = date.fromisoformat(end_date)
+    except ValueError as exc:
+        raise ValueError("Dates must be valid ISO format YYYY-MM-DD.") from exc
+    if s >= e:
+        raise ValueError("start_date must be strictly earlier than end_date.")
+
+
+class _DateRangeSymbolRequest(BaseModel):
     symbol: str = "AAPL"
-    strategy: str = "sma_crossover"
     start_date: str = "2024-01-01"
     end_date: str = "2025-01-01"
-    initial_capital: float = Field(default=100_000.0, gt=0)
-    timeframe: str = "1d"
+
+    @field_validator("symbol")
+    @classmethod
+    def check_symbol(cls, v: str) -> str:
+        return _validate_symbol(v)
+
+    @model_validator(mode="after")
+    def check_dates(self):
+        _validate_date_range(self.start_date, self.end_date)
+        return self
+
+
+class BacktestRequest(_DateRangeSymbolRequest):
+    strategy: str = "sma_crossover"
+    initial_capital: float = Field(default=100_000.0, gt=0, le=100_000_000.0)
+    timeframe: Literal["1d", "1h", "15m", "5m", "1wk"] = "1d"
     max_position_pct: float = Field(default=0.25, gt=0, le=1.0)
     stop_loss_pct: float = Field(default=0.08, ge=0, le=1.0)
     take_profit_pct: float = Field(default=0.20, ge=0, le=5.0)
     strategy_params: dict[str, Any] = Field(default_factory=dict)
 
 
-class CompareRequest(BaseModel):
-    symbol: str = "AAPL"
+class CompareRequest(_DateRangeSymbolRequest):
     strategies: list[str] = Field(
         default_factory=lambda: [
             "sma_crossover",
@@ -51,47 +92,62 @@ class CompareRequest(BaseModel):
             "macd_momentum",
             "ai_committee",
             "buy_and_hold",
-        ]
+        ],
+        min_length=1,
+        max_length=10,
     )
-    start_date: str = "2024-01-01"
-    end_date: str = "2025-01-01"
-    initial_capital: float = Field(default=100_000.0, gt=0)
+    initial_capital: float = Field(default=100_000.0, gt=0, le=100_000_000.0)
 
 
-class WhatIfEquityRequest(BaseModel):
+class WhatIfEquityRequest(_DateRangeSymbolRequest):
     symbol: str = "NVDA"
     start_date: str = "2024-06-01"
     end_date: str = "2024-12-31"
-    shares: float = Field(default=100.0, gt=0)
-    side: str = "LONG"
-    stop_loss_pct: Optional[float] = 0.08
-    take_profit_pct: Optional[float] = 0.25
+    shares: float = Field(default=100.0, gt=0, le=1_000_000.0)
+    side: Literal["LONG", "SHORT"] = "LONG"
+    stop_loss_pct: Optional[float] = Field(default=0.08, ge=0, le=1.0)
+    take_profit_pct: Optional[float] = Field(default=0.25, ge=0, le=10.0)
 
 
-class WhatIfOptionsRequest(BaseModel):
+class WhatIfOptionsRequest(_DateRangeSymbolRequest):
     symbol: str = "AAPL"
     start_date: str = "2024-09-01"
     end_date: str = "2024-11-01"
     preset: OptionStructurePreset = "bull_call_spread"
     expiry_days: int = Field(default=30, ge=1, le=365)
     contracts: int = Field(default=1, ge=1, le=100)
-    implied_volatility: Optional[float] = None
+    implied_volatility: Optional[float] = Field(default=None, gt=0.01, le=5.0)
     width_pct: float = Field(default=0.05, gt=0.01, le=0.30)
-    profit_target_pct: Optional[float] = 0.50
-    stop_loss_pct: Optional[float] = 0.40
+    profit_target_pct: Optional[float] = Field(default=0.50, ge=0, le=10.0)
+    stop_loss_pct: Optional[float] = Field(default=0.40, ge=0, le=1.0)
 
 
-class AICommitteeRequest(BaseModel):
+class AICommitteeRequest(_DateRangeSymbolRequest):
     symbol: str = "NVDA"
     start_date: str = "2024-06-01"
     end_date: str = "2025-01-01"
-    provider: Optional[str] = None
+    provider: Optional[Literal["mock", "gemini", "openai", "anthropic", "ollama"]] = None
 
 
 class PaperOrderRequest(BaseModel):
     symbol: str
-    qty: float = Field(gt=0)
-    side: str = "buy"
+    qty: float = Field(gt=0, le=10_000.0)
+    side: Literal["buy", "sell"] = "buy"
+
+    @field_validator("symbol")
+    @classmethod
+    def check_symbol(cls, v: str) -> str:
+        return _validate_symbol(v)
+
+
+def _safe_http_error(exc: Exception) -> HTTPException:
+    """Return user-safe ValueError messages without leaking upstream secrets or tracebacks."""
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=400, detail=str(exc))
+    return HTTPException(
+        status_code=500,
+        detail="Simulation or broker request failed. Check server logs and configuration.",
+    )
 
 
 @app.get("/health")
@@ -102,6 +158,7 @@ def health() -> dict[str, Any]:
         "paper_only": settings.paper_only,
         "alpaca_configured": settings.has_alpaca_credentials,
         "llm_provider": settings.llm_provider,
+        "api_auth_enabled": bool(settings.api_auth_token.strip()),
     }
 
 
@@ -129,7 +186,7 @@ def post_backtest(req: BacktestRequest):
             strategy_params=req.strategy_params,
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _safe_http_error(exc) from exc
 
 
 @app.post("/compare")
@@ -143,7 +200,7 @@ def post_compare(req: CompareRequest):
             initial_capital=req.initial_capital,
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _safe_http_error(exc) from exc
 
 
 @app.post("/what-if/equity")
@@ -159,7 +216,7 @@ def post_what_if_equity(req: WhatIfEquityRequest):
             take_profit_pct=req.take_profit_pct,
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _safe_http_error(exc) from exc
 
 
 @app.post("/what-if/options")
@@ -178,7 +235,7 @@ def post_what_if_options(req: WhatIfOptionsRequest):
             stop_loss_pct=req.stop_loss_pct,
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _safe_http_error(exc) from exc
 
 
 @app.post("/ai-committee")
@@ -199,30 +256,30 @@ def post_ai_committee(req: AICommitteeRequest):
             provider=req.provider,
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _safe_http_error(exc) from exc
 
 
-@app.get("/paper/account")
+@app.get("/paper/account", dependencies=[Depends(_require_paper_api_auth)])
 def get_paper_account():
     try:
         return AlpacaPaperBroker().get_account_summary()
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _safe_http_error(exc) from exc
 
 
-@app.get("/paper/positions")
+@app.get("/paper/positions", dependencies=[Depends(_require_paper_api_auth)])
 def get_paper_positions():
     try:
         return AlpacaPaperBroker().get_positions()
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _safe_http_error(exc) from exc
 
 
-@app.post("/paper/order")
+@app.post("/paper/order", dependencies=[Depends(_require_paper_api_auth)])
 def post_paper_order(req: PaperOrderRequest):
     try:
         return AlpacaPaperBroker().submit_paper_market_order(
             symbol=req.symbol, qty=req.qty, side=req.side
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _safe_http_error(exc) from exc

@@ -46,6 +46,11 @@ class Settings(BaseSettings):
         default="http://localhost:11434", alias="OLLAMA_BASE_URL"
     )
 
+    # API & Paper Execution Security Controls
+    api_auth_token: str = Field(default="", alias="API_AUTH_TOKEN")
+    max_paper_order_qty: float = Field(default=500.0, alias="MAX_PAPER_ORDER_QTY")
+    allowed_symbols: str = Field(default="", alias="ALLOWED_SYMBOLS")
+
     # Deterministic risk defaults
     default_initial_capital: float = Field(
         default=100_000.0, alias="DEFAULT_INITIAL_CAPITAL"
@@ -68,6 +73,20 @@ class Settings(BaseSettings):
                 "Live trading is strictly prohibited. `paper_only` must always be True."
             )
         return True
+
+    @field_validator("ollama_base_url")
+    @classmethod
+    def validate_ollama_url(cls, v: str) -> str:
+        url = v.strip()
+        if not (url.startswith("http://") or url.startswith("https://")):
+            raise ValueError("OLLAMA_BASE_URL must start with http:// or https://")
+        return url
+
+    @property
+    def allowed_symbol_set(self) -> set[str]:
+        if not self.allowed_symbols.strip():
+            return set()
+        return {s.strip().upper() for s in self.allowed_symbols.split(",") if s.strip()}
 
     @property
     def has_alpaca_credentials(self) -> bool:

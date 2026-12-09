@@ -43,6 +43,17 @@ def run_backtest(
         else strategy
     )
     rm = RiskManager(risk_config)
+    if strat.name == "buy_and_hold":
+        # Buy & Hold is a benchmark baseline and should not be artificially capped at 25%
+        rm = RiskManager(
+            RiskConfig(
+                max_position_pct=0.98,
+                max_portfolio_drawdown_pct=1.0,
+                default_stop_loss_pct=0.0,
+                default_take_profit_pct=0.0,
+                min_confidence=0.0,
+            )
+        )
     slip_rate = (
         slippage_bps if slippage_bps is not None else settings.default_slippage_bps
     ) / 10_000.0
@@ -67,6 +78,7 @@ def run_backtest(
     cash = float(initial_capital)
     shares = 0
     entry_price = 0.0
+    entry_fees = 0.0
     entry_date = ""
     entry_reason = ""
     active_sl: float | None = None
@@ -84,6 +96,7 @@ def run_backtest(
         bar = window.iloc[-1]
         bar_date = str(window.index[-1].date())
         close = float(bar["close"])
+        exited_this_bar = False
 
         # 1. Check deterministic stop-loss / take-profit on open position
         if shares > 0:
@@ -96,9 +109,10 @@ def run_backtest(
             )
             if trigger_reason:
                 fill_price = close * (1.0 - slip_rate)
-                fees = shares * comm_per_share
-                proceeds = shares * fill_price - fees
-                pnl = (fill_price - entry_price) * shares - fees
+                exit_fees = shares * comm_per_share
+                total_fees = entry_fees + exit_fees
+                proceeds = shares * fill_price - exit_fees
+                pnl = (fill_price - entry_price) * shares - total_fees
                 ret_pct = ((fill_price / entry_price) - 1.0) * 100.0
                 cash += proceeds
                 trades.append(
@@ -113,11 +127,13 @@ def run_backtest(
                         exit_price=round(fill_price, 4),
                         pnl=round(pnl, 2),
                         return_pct=round(ret_pct, 2),
-                        fees=round(fees, 2),
+                        fees=round(total_fees, 2),
                         reason=trigger_reason,
                     )
                 )
                 shares = 0
+                entry_fees = 0.0
+                exited_this_bar = True
 
         # 2. Evaluate drawdown circuit breaker
         current_equity = cash + shares * close
@@ -130,10 +146,11 @@ def run_backtest(
             )
             if shares > 0:
                 fill_price = close * (1.0 - slip_rate)
-                fees = shares * comm_per_share
-                pnl = (fill_price - entry_price) * shares - fees
+                exit_fees = shares * comm_per_share
+                total_fees = entry_fees + exit_fees
+                pnl = (fill_price - entry_price) * shares - total_fees
                 ret_pct = ((fill_price / entry_price) - 1.0) * 100.0
-                cash += shares * fill_price - fees
+                cash += shares * fill_price - exit_fees
                 trades.append(
                     TradeRecord(
                         entry_date=entry_date,
@@ -146,14 +163,16 @@ def run_backtest(
                         exit_price=round(fill_price, 4),
                         pnl=round(pnl, 2),
                         return_pct=round(ret_pct, 2),
-                        fees=round(fees, 2),
+                        fees=round(total_fees, 2),
                         reason="Portfolio Drawdown Circuit Breaker",
                     )
                 )
                 shares = 0
+                entry_fees = 0.0
+                exited_this_bar = True
 
         # 3. Ask strategy for signal (strictly using bars up to current bar)
-        if not breaker_tripped:
+        if not breaker_tripped and not exited_this_bar:
             signal = strat.generate_signal(
                 symbol=symbol.upper(), history=window, has_position=(shares > 0)
             )
@@ -173,6 +192,7 @@ def run_backtest(
                         cash -= cost
                         shares = qty
                         entry_price = fill_price
+                        entry_fees = fees
                         entry_date = bar_date
                         entry_reason = signal.reason
                         active_sl = signal.stop_loss_pct
@@ -180,10 +200,11 @@ def run_backtest(
 
             elif signal.action == SignalAction.SELL and shares > 0:
                 fill_price = close * (1.0 - slip_rate)
-                fees = shares * comm_per_share
-                pnl = (fill_price - entry_price) * shares - fees
+                exit_fees = shares * comm_per_share
+                total_fees = entry_fees + exit_fees
+                pnl = (fill_price - entry_price) * shares - total_fees
                 ret_pct = ((fill_price / entry_price) - 1.0) * 100.0
-                cash += shares * fill_price - fees
+                cash += shares * fill_price - exit_fees
                 trades.append(
                     TradeRecord(
                         entry_date=entry_date,
@@ -196,11 +217,12 @@ def run_backtest(
                         exit_price=round(fill_price, 4),
                         pnl=round(pnl, 2),
                         return_pct=round(ret_pct, 2),
-                        fees=round(fees, 2),
+                        fees=round(total_fees, 2),
                         reason=signal.reason or entry_reason,
                     )
                 )
                 shares = 0
+                entry_fees = 0.0
 
         # 4. Record end-of-bar equity point
         pos_val = shares * close

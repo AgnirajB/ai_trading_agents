@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+import re
+from typing import Any, Literal
 
 from trading_platform.config import get_settings
+
+_SYMBOL_RE = re.compile(r"^[A-Z0-9.\-]{1,21}$")
 
 
 class AlpacaPaperBroker:
@@ -64,15 +67,35 @@ class AlpacaPaperBroker:
         ]
 
     def submit_paper_market_order(
-        self, symbol: str, qty: float, side: str = "buy"
+        self, symbol: str, qty: float, side: Literal["buy", "sell"] = "buy"
     ) -> dict[str, Any]:
-        """Submit a paper-money market order (equities or OCC option symbol)."""
+        """Submit a paper-money market order (equities or OCC option symbol) with hard guardrails."""
         from alpaca.trading.enums import OrderSide, TimeInForce
         from alpaca.trading.requests import MarketOrderRequest
 
-        order_side = OrderSide.BUY if side.lower() == "buy" else OrderSide.SELL
+        settings = get_settings()
+        clean_symbol = symbol.strip().upper()
+        if not _SYMBOL_RE.match(clean_symbol):
+            raise ValueError(f"Invalid ticker/option symbol format: '{symbol}'")
+
+        allowed = settings.allowed_symbol_set
+        if allowed and clean_symbol not in allowed:
+            raise ValueError(
+                f"Symbol '{clean_symbol}' is not in ALLOWED_SYMBOLS policy."
+            )
+
+        if qty <= 0 or qty > settings.max_paper_order_qty:
+            raise ValueError(
+                f"Order qty {qty} exceeds safety cap (0 < qty <= {settings.max_paper_order_qty})."
+            )
+
+        clean_side = side.strip().lower()
+        if clean_side not in ("buy", "sell"):
+            raise ValueError(f"Invalid order side '{side}'. Must be 'buy' or 'sell'.")
+
+        order_side = OrderSide.BUY if clean_side == "buy" else OrderSide.SELL
         req = MarketOrderRequest(
-            symbol=symbol.upper(),
+            symbol=clean_symbol,
             qty=qty,
             side=order_side,
             time_in_force=TimeInForce.DAY,
