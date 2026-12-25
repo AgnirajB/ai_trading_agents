@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Literal
 
@@ -18,7 +19,8 @@ class AlpacaPaperBroker:
 
     def __init__(self, api_key: str | None = None, secret_key: str | None = None):
         settings = get_settings()
-        assert settings.paper_only is True, "Live trading is strictly forbidden."
+        if settings.paper_only is not True:
+            raise RuntimeError("Live trading is strictly forbidden.")
 
         self.api_key = api_key or settings.alpaca_api_key
         self.secret_key = secret_key or settings.alpaca_secret_key
@@ -84,7 +86,7 @@ class AlpacaPaperBroker:
                 f"Symbol '{clean_symbol}' is not in ALLOWED_SYMBOLS policy."
             )
 
-        if qty <= 0 or qty > settings.max_paper_order_qty:
+        if not math.isfinite(qty) or qty <= 0 or qty > settings.max_paper_order_qty:
             raise ValueError(
                 f"Order qty {qty} exceeds safety cap (0 < qty <= {settings.max_paper_order_qty})."
             )

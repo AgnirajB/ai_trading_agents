@@ -11,7 +11,7 @@ import re
 from typing import Any, Callable, Literal
 
 import pandas as pd
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from trading_platform.models import SignalAction, TradeSignal
 
@@ -61,7 +61,8 @@ _FIELD_ALIASES: dict[str, str] = {
 _CLAUSE_RE = re.compile(
     r"(?P<left>200\s*sma|50\s*sma|20\s*sma|[a-zA-Z_][a-zA-Z0-9_]*)\s*"
     r"(?P<op><=|>=|==|<|>)\s*"
-    r"(?P<right>200\s*sma|50\s*sma|20\s*sma|[a-zA-Z_][a-zA-Z0-9_]*|-?\d+(?:\.\d+)?)"
+    r"(?P<right>200\s*sma|50\s*sma|20\s*sma|[a-zA-Z_][a-zA-Z0-9_]*|-?\d+(?:\.\d+)?)",
+    re.IGNORECASE,
 )
 
 
@@ -69,6 +70,18 @@ class RuleCondition(BaseModel):
     left: str
     op: Literal["<", "<=", ">", ">=", "=="]
     right: str | float
+
+    @field_validator("left")
+    @classmethod
+    def _validate_left(cls, value: str) -> str:
+        return _normalize_field(value)
+
+    @field_validator("right")
+    @classmethod
+    def _validate_right(cls, value: str | float) -> str | float:
+        if isinstance(value, str):
+            return _normalize_field(value)
+        return float(value)
 
 
 class CustomRuleSpec(BaseModel):

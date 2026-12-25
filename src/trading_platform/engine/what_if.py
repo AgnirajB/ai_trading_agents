@@ -52,7 +52,10 @@ def simulate_what_if_equity(
     if df.empty:
         raise ValueError(f"No data for {symbol} between {start_date} and {end_date}.")
 
-    is_long = side.upper() == "LONG"
+    side_upper = side.strip().upper()
+    if side_upper not in ("LONG", "SHORT"):
+        raise ValueError(f"Unsupported side '{side}'. Must be 'LONG' or 'SHORT'.")
+    is_long = side_upper == "LONG"
     entry_price = float(df["close"].iloc[0])
     entry_date = str(df.index[0].date())
     initial_cost = abs(shares * entry_price)
@@ -112,7 +115,7 @@ def simulate_what_if_equity(
         symbol=symbol.upper(),
         entry_date=entry_date,
         exit_date=exit_date,
-        side=side.upper(),
+        side=side_upper,
         shares=shares,
         entry_price=round(entry_price, 2),
         exit_price=round(exit_price, 2),
@@ -156,6 +159,8 @@ def simulate_what_if_options(
             symbol=symbol, start_date=lookback_start, end_date=end_date, timeframe="1d"
         )
         start_ts = pd.Timestamp(start_date)
+        if full_df.index.tz is not None and start_ts.tzinfo is None:
+            start_ts = start_ts.tz_localize(full_df.index.tz)
         pre_entry_closes = full_df.loc[full_df.index < start_ts, "close"]
         df = full_df.loc[full_df.index >= start_ts].copy()
     else:
@@ -224,7 +229,11 @@ def simulate_what_if_options(
                 past_closes, fallback=est_iv
             )
         pricing = price_option_legs(
-            legs=legs, spot=spot, elapsed_days=elapsed_days, default_iv=rolling_iv
+            legs=legs,
+            spot=spot,
+            elapsed_days=elapsed_days,
+            default_iv=rolling_iv,
+            override_iv=rolling_iv if (custom_legs is None and implied_volatility is None) else None,
         )
         curr_val = pricing["value"]
         pnl = curr_val - initial_value

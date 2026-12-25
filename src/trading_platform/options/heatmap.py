@@ -39,6 +39,10 @@ def generate_options_heatmap(
     """
     if not legs:
         raise ValueError("At least one option leg is required for heatmap generation.")
+    if spot <= 0:
+        raise ValueError("Underlying spot price must be positive.")
+    if price_range_pct <= 0.0 or price_range_pct >= 0.99:
+        raise ValueError("price_range_pct must be strictly between 0.0 and 0.99.")
 
     max_dte = max(leg.expiry_days for leg in legs)
     entry_pricing = price_option_legs(

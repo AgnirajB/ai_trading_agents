@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 from typing import Any, Literal
 
 import pandas as pd
@@ -74,14 +75,16 @@ def run_walk_forward_sweep(
 
     keys = list(param_grid.keys())
     value_lists = [param_grid[k] for k in keys]
-    combos = list(itertools.product(*value_lists))
-    if not combos:
-        combos = [()]
-    if len(combos) > max_combinations:
+    if any(len(vals) == 0 for vals in value_lists):
+        raise ValueError("Parameter grid entries cannot be empty lists.")
+
+    total_combos = math.prod(len(vals) for vals in value_lists) if value_lists else 1
+    if total_combos > max_combinations:
         raise ValueError(
-            f"Parameter grid has {len(combos)} combinations (max allowed {max_combinations}). "
+            f"Parameter grid has {total_combos} combinations (max allowed {max_combinations}). "
             "Reduce grid size."
         )
+    combos = list(itertools.product(*value_lists)) if value_lists else [()]
 
     trials: list[SweepTrial] = []
     for combo in combos:

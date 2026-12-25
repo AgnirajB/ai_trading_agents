@@ -11,6 +11,7 @@ Design principles:
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import httpx
@@ -26,6 +27,8 @@ from trading_platform.models import (
 from trading_platform.risk import RiskManager
 
 from .base import BaseStrategy
+
+logger = logging.getLogger(__name__)
 
 
 class LLMGateway:
@@ -55,6 +58,7 @@ class LLMGateway:
             return None
 
         try:
+            text: str | None = None
             if self.provider == "gemini":
                 model = self.model or "gemini-2.5-flash"
                 url = (
@@ -74,9 +78,8 @@ class LLMGateway:
                 )
                 resp.raise_for_status()
                 text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                return json.loads(text)
 
-            if self.provider == "openai":
+            elif self.provider == "openai":
                 model = self.model or "gpt-4o-mini"
                 resp = httpx.post(
                     "https://api.openai.com/v1/chat/completions",
@@ -93,9 +96,8 @@ class LLMGateway:
                 )
                 resp.raise_for_status()
                 text = resp.json()["choices"][0]["message"]["content"]
-                return json.loads(text)
 
-            if self.provider == "anthropic":
+            elif self.provider == "anthropic":
                 model = self.model or "claude-3-5-sonnet-latest"
                 resp = httpx.post(
                     "https://api.anthropic.com/v1/messages",
@@ -113,9 +115,8 @@ class LLMGateway:
                 )
                 resp.raise_for_status()
                 text = resp.json()["content"][0]["text"]
-                return json.loads(text)
 
-            if self.provider == "ollama":
+            elif self.provider == "ollama":
                 model = self.model or "llama3.1"
                 resp = httpx.post(
                     f"{self.settings.ollama_base_url.rstrip('/')}/api/chat",
@@ -132,8 +133,23 @@ class LLMGateway:
                 )
                 resp.raise_for_status()
                 text = resp.json()["message"]["content"]
-                return json.loads(text)
-        except Exception:
+
+            if text is not None:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    return parsed
+                logger.warning(
+                    "LLM provider '%s' returned non-object JSON (%s); falling back to deterministic mode.",
+                    self.provider,
+                    type(parsed).__name__,
+                )
+                return None
+        except Exception as exc:
+            logger.warning(
+                "LLM gateway call failed for provider '%s': %s; falling back to deterministic mode.",
+                self.provider,
+                exc,
+            )
             return None
 
         return None
@@ -211,9 +227,20 @@ def run_ai_committee(
     )
 
     fund = fundamentals or {}
-    pe = fund.get("pe_ratio")
-    rev_growth = fund.get("revenue_growth")
-    margin = fund.get("profit_margins")
+    pe_raw = fund.get("pe_ratio")
+    rev_growth_raw = fund.get("revenue_growth")
+    margin_raw = fund.get("profit_margins")
+    pe = float(pe_raw) if isinstance(pe_raw, (int, float)) and not isinstance(pe_raw, bool) else None
+    rev_growth = (
+        float(rev_growth_raw)
+        if isinstance(rev_growth_raw, (int, float)) and not isinstance(rev_growth_raw, bool)
+        else None
+    )
+    margin = (
+        float(margin_raw)
+        if isinstance(margin_raw, (int, float)) and not isinstance(margin_raw, bool)
+        else None
+    )
     fund_stance = SignalAction.HOLD
     fund_conf = 0.55
     if rev_growth is not None and rev_growth > 0.10 and (pe is None or pe < 45):
@@ -228,9 +255,9 @@ def run_ai_committee(
         stance=fund_stance,
         confidence=fund_conf,
         summary=(
-            f"Sector: {fund.get('sector', 'N/A')}, P/E: {f'{pe:.1f}' if isinstance(pe, (int, float)) else 'N/A'}, "
-            f"Rev Growth: {f'{rev_growth * 100:.1f}%' if isinstance(rev_growth, (int, float)) else 'N/A'}, "
-            f"Profit Margin: {f'{margin * 100:.1f}%' if isinstance(margin, (int, float)) else 'N/A'}."
+            f"Sector: {fund.get('sector', 'N/A')}, P/E: {f'{pe:.1f}' if pe is not None else 'N/A'}, "
+            f"Rev Growth: {f'{rev_growth * 100:.1f}%' if rev_growth is not None else 'N/A'}, "
+            f"Profit Margin: {f'{margin * 100:.1f}%' if margin is not None else 'N/A'}."
         ),
         key_metrics={k: v for k, v in fund.items() if v is not None},
     )
@@ -291,14 +318,18 @@ def run_ai_committee(
         )
         llm_result = gateway.complete_json(system_prompt, user_prompt)
 
-    if llm_result:
+    if isinstance(llm_result, dict):
         bull_case = str(llm_result.get("bull_case", ""))
         bear_case = str(llm_result.get("bear_case", ""))
         raw_action = str(llm_result.get("final_action", "HOLD")).upper()
         final_action = (
             SignalAction[raw_action] if raw_action in SignalAction.__members__ else SignalAction.HOLD
         )
-        confidence = float(min(max(float(llm_result.get("confidence", 0.6)), 0.0), 1.0))
+        try:
+            raw_conf = float(llm_result.get("confidence", 0.6))
+        except (TypeError, ValueError):
+            raw_conf = 0.6
+        confidence = float(min(max(raw_conf, 0.0), 1.0))
         rationale = str(llm_result.get("rationale", "Synthesized by live LLM committee."))
         used_provider = f"{gateway.provider}:{gateway.model or 'default'}"
     else:

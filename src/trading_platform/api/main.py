@@ -7,7 +7,7 @@ import re
 from datetime import date
 from typing import Any, Literal, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from trading_platform.config import get_settings
@@ -490,10 +490,16 @@ def post_custom_rule_backtest(req: CustomRuleBacktestRequest):
 
 
 @app.get("/journal/leaderboard")
-def get_journal_leaderboard(sort_by: str = "sharpe_ratio", limit: int = 20):
+def get_journal_leaderboard(
+    sort_by: str = "sharpe_ratio",
+    limit: int = Query(default=20, ge=1, le=500),
+):
     return ExperimentJournal().get_leaderboard(sort_by=sort_by, limit=limit)
 
 
 @app.get("/journal/experiments")
-def get_journal_experiments(limit: int = 50, run_type: Optional[str] = None):
+def get_journal_experiments(
+    limit: int = Query(default=50, ge=1, le=500),
+    run_type: Optional[str] = None,
+):
     return ExperimentJournal().list_experiments(limit=limit, run_type=run_type)
