@@ -32,7 +32,10 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     avg_gain = gain.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
     avg_loss = loss.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
     rs = avg_gain / avg_loss.replace(0, np.nan)
-    out["rsi_14"] = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+    pure_gain = (avg_loss == 0) & (avg_gain > 0)
+    rsi = rsi.mask(pure_gain, 100.0)
+    out["rsi_14"] = rsi.fillna(50.0)
 
     # Bollinger Bands (20, 2)
     std_20 = close.rolling(window=20, min_periods=5).std().fillna(0.0)

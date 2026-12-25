@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -18,12 +19,13 @@ class ExperimentJournal:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
         return conn
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS experiments (
@@ -58,7 +60,7 @@ class ExperimentJournal:
         payload: dict[str, Any] | None = None,
     ) -> int:
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             cur = conn.execute(
                 """
                 INSERT INTO experiments (
@@ -87,15 +89,16 @@ class ExperimentJournal:
     def list_experiments(
         self, limit: int = 50, run_type: str | None = None
     ) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 500))
         query = "SELECT * FROM experiments"
         params: list[Any] = []
         if run_type:
             query += " WHERE run_type = ?"
             params.append(run_type)
         query += " ORDER BY id DESC LIMIT ?"
-        params.append(int(limit))
+        params.append(safe_limit)
 
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             rows = conn.execute(query, params).fetchall()
             return [dict(r) for r in rows]
 
@@ -104,7 +107,8 @@ class ExperimentJournal:
     ) -> list[dict[str, Any]]:
         allowed_sorts = {"sharpe_ratio", "total_return_pct", "created_at"}
         col = sort_by if sort_by in allowed_sorts else "sharpe_ratio"
-        with self._connect() as conn:
+        safe_limit = max(1, min(int(limit), 500))
+        with closing(self._connect()) as conn:
             rows = conn.execute(
                 f"""
                 SELECT id, created_at, run_type, symbol, strategy_name,
@@ -114,12 +118,12 @@ class ExperimentJournal:
                 ORDER BY {col} DESC
                 LIMIT ?
                 """,
-                (int(limit),),
+                (safe_limit,),
             ).fetchall()
             return [dict(r) for r in rows]
 
     def delete_experiment(self, experiment_id: int) -> bool:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             cur = conn.execute("DELETE FROM experiments WHERE id = ?", (int(experiment_id),))
             conn.commit()
             return cur.rowcount > 0

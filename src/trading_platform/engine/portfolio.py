@@ -43,9 +43,9 @@ def run_portfolio_backtest(
     bars_by_symbol: dict[str, pd.DataFrame] | None = None,
 ) -> PortfolioBacktestResult:
     """Backtest a multi-asset basket with periodic rebalancing and rotation rules."""
-    clean_symbols = [s.strip().upper() for s in symbols if s.strip()]
+    clean_symbols = list(dict.fromkeys(s.strip().upper() for s in symbols if s.strip()))
     if len(clean_symbols) < 2:
-        raise ValueError("Portfolio backtest requires at least 2 symbols.")
+        raise ValueError("Portfolio backtest requires at least 2 unique symbols.")
 
     if bars_by_symbol is None:
         provider = get_data_provider()
@@ -54,8 +54,10 @@ def run_portfolio_backtest(
             df = provider.get_historical_bars(sym, start_date, end_date, timeframe="1d")
             price_map[sym] = df["close"]
     else:
-        price_map = {sym.upper(): df["close"] for sym, df in bars_by_symbol.items()}
+        price_map = {sym.strip().upper(): df["close"] for sym, df in bars_by_symbol.items() if sym.strip()}
         clean_symbols = list(price_map.keys())
+        if len(clean_symbols) < 2:
+            raise ValueError("Portfolio backtest requires at least 2 unique symbols.")
 
     prices = pd.DataFrame(price_map).dropna(how="any").sort_index()
     if len(prices) < 5:
@@ -74,6 +76,8 @@ def run_portfolio_backtest(
 
     cash = float(initial_capital)
     holdings: dict[str, float] = {sym: 0.0 for sym in clean_symbols}
+    avg_cost: dict[str, float] = {sym: 0.0 for sym in clean_symbols}
+    entry_dates: dict[str, str] = {}
     peak_equity = float(initial_capital)
     slip_rate = slippage_bps / 10_000.0
     effective_top_n = max(1, min(top_n, len(clean_symbols)))
@@ -119,43 +123,73 @@ def run_portfolio_backtest(
                 inv_sum = sum(inv.values())
                 target_weights = {s: inv[s] / inv_sum for s in clean_symbols}
 
-            # Liquidate/adjust positions toward target weights with slippage
+            # Two-pass rebalance: execute all sells/trims first to free cash, then execute buys
+            diffs: dict[str, float] = {}
             for s in clean_symbols:
                 px = float(row[s])
                 target_val = total_eq * target_weights[s]
                 curr_val = holdings[s] * px
-                diff_val = target_val - curr_val
-                if abs(diff_val) < 10.0:
-                    continue
-                if diff_val < 0:
-                    # Sell excess
-                    sell_shares = min(holdings[s], abs(diff_val) / px)
-                    fill_px = px * (1.0 - slip_rate)
-                    cash += sell_shares * fill_px
-                    holdings[s] -= sell_shares
-                    trades.append(
-                        TradeRecord(
-                            entry_date=dt,
-                            exit_date=dt,
-                            symbol=s,
-                            side="LONG",
-                            quantity=round(sell_shares, 4),
-                            entry_price=round(px, 4),
-                            exit_price=round(fill_px, 4),
-                            pnl=0.0,
-                            return_pct=0.0,
-                            reason=f"Rebalance trim ({mode})",
-                        )
-                    )
-                else:
-                    # Buy deficit
-                    fill_px = px * (1.0 + slip_rate)
-                    spend = min(cash, diff_val)
-                    buy_shares = spend / fill_px if fill_px > 0 else 0.0
-                    cash -= buy_shares * fill_px
-                    holdings[s] += buy_shares
+                diffs[s] = target_val - curr_val
 
-            current_weights = {s: round(target_weights[s], 4) for s in clean_symbols}
+            # Pass 1: Sells / trims
+            for s in clean_symbols:
+                diff_val = diffs[s]
+                if diff_val >= -10.0 or holdings[s] <= 0:
+                    continue
+                px = float(row[s])
+                sell_shares = min(holdings[s], abs(diff_val) / px)
+                if sell_shares <= 0:
+                    continue
+                fill_px = px * (1.0 - slip_rate)
+                cost_basis = avg_cost[s] if avg_cost[s] > 0 else px
+                realized_pnl = (fill_px - cost_basis) * sell_shares
+                ret_pct = ((fill_px - cost_basis) / cost_basis) * 100.0 if cost_basis > 0 else 0.0
+                cash += sell_shares * fill_px
+                holdings[s] -= sell_shares
+                if holdings[s] <= 1e-9:
+                    holdings[s] = 0.0
+                    avg_cost[s] = 0.0
+                trades.append(
+                    TradeRecord(
+                        entry_date=entry_dates.get(s, dt),
+                        exit_date=dt,
+                        symbol=s,
+                        side="LONG",
+                        quantity=round(sell_shares, 4),
+                        entry_price=round(cost_basis, 4),
+                        exit_price=round(fill_px, 4),
+                        pnl=round(realized_pnl, 2),
+                        return_pct=round(ret_pct, 2),
+                        reason=f"Rebalance trim ({mode})",
+                    )
+                )
+
+            # Pass 2: Buys using freed cash
+            for s in clean_symbols:
+                diff_val = diffs[s]
+                if diff_val <= 10.0 or cash <= 0:
+                    continue
+                px = float(row[s])
+                fill_px = px * (1.0 + slip_rate)
+                spend = min(cash, diff_val)
+                buy_shares = spend / fill_px if fill_px > 0 else 0.0
+                if buy_shares <= 0:
+                    continue
+                prev_shares = holdings[s]
+                new_total = prev_shares + buy_shares
+                if prev_shares <= 0:
+                    avg_cost[s] = fill_px
+                    entry_dates[s] = dt
+                else:
+                    avg_cost[s] = ((prev_shares * avg_cost[s]) + (buy_shares * fill_px)) / new_total
+                cash -= buy_shares * fill_px
+                holdings[s] = new_total
+
+            post_eq = cash + sum(holdings[s] * float(row[s]) for s in clean_symbols)
+            current_weights = {
+                s: round((holdings[s] * float(row[s])) / post_eq, 4) if post_eq > 0 else 0.0
+                for s in clean_symbols
+            }
             rebalance_history.append({"date": dt, "weights": current_weights})
 
         pos_val = sum(holdings[s] * float(row[s]) for s in clean_symbols)

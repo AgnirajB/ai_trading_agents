@@ -9,11 +9,29 @@ import numpy as np
 from trading_platform.models import EquityPoint, PerformanceMetrics, TradeRecord
 
 
+_TIMEFRAME_PERIODS_PER_YEAR: dict[str, float] = {
+    "1d": 252.0,
+    "1wk": 52.0,
+    "1mo": 12.0,
+    "1h": 252.0 * 6.5,
+    "30m": 252.0 * 13.0,
+    "15m": 252.0 * 26.0,
+    "5m": 252.0 * 78.0,
+    "1m": 252.0 * 390.0,
+}
+
+
+def periods_per_year_for_timeframe(timeframe: str) -> float:
+    """Return trading periods per year for annualizing CAGR, Sharpe, and Sortino."""
+    return _TIMEFRAME_PERIODS_PER_YEAR.get(timeframe.strip().lower(), 252.0)
+
+
 def compute_performance_metrics(
     initial_capital: float,
     equity_curve: list[EquityPoint],
     trades: list[TradeRecord],
     benchmark_return_pct: float | None = None,
+    periods_per_year: float = 252.0,
 ) -> PerformanceMetrics:
     if not equity_curve:
         return PerformanceMetrics(
@@ -35,22 +53,30 @@ def compute_performance_metrics(
     final_equity = float(equities[-1])
     total_return = (final_equity / initial_capital) - 1.0 if initial_capital > 0 else 0.0
 
-    n_days = max(len(equities) - 1, 1)
-    years = n_days / 252.0
-    if years > 0 and final_equity > 0 and initial_capital > 0:
-        cagr = (final_equity / initial_capital) ** (1.0 / years) - 1.0
+    ann_factor = periods_per_year if periods_per_year > 0 else 252.0
+    n_periods = max(len(equities) - 1, 1)
+    years = n_periods / ann_factor
+    if years > 0 and initial_capital > 0:
+        if final_equity > 0:
+            cagr = (final_equity / initial_capital) ** (1.0 / years) - 1.0
+        else:
+            cagr = -1.0
     else:
         cagr = 0.0
 
-    daily_returns = np.diff(equities) / np.where(equities[:-1] == 0, 1.0, equities[:-1])
-    if len(daily_returns) > 1 and np.std(daily_returns) > 1e-12:
-        sharpe = float((np.mean(daily_returns) / np.std(daily_returns)) * math.sqrt(252))
+    period_returns = np.diff(equities) / np.where(equities[:-1] == 0, 1.0, equities[:-1])
+    if len(period_returns) > 1 and np.std(period_returns) > 1e-12:
+        sharpe = float((np.mean(period_returns) / np.std(period_returns)) * math.sqrt(ann_factor))
     else:
         sharpe = 0.0
 
-    downside = daily_returns[daily_returns < 0]
-    if len(downside) > 1 and np.std(downside) > 1e-12:
-        sortino = float((np.mean(daily_returns) / np.std(downside)) * math.sqrt(252))
+    downside_dev = (
+        float(np.sqrt(np.mean(np.minimum(period_returns, 0.0) ** 2)))
+        if len(period_returns) > 1
+        else 0.0
+    )
+    if downside_dev > 1e-12:
+        sortino = float((np.mean(period_returns) / downside_dev) * math.sqrt(ann_factor))
     else:
         sortino = sharpe
 

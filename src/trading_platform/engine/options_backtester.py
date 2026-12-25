@@ -36,8 +36,13 @@ RecurringOptionStrategy = Literal[
 
 
 def _round_strike(price: float) -> float:
-    step = 1.0 if price < 200 else 5.0
-    return round(price / step) * step
+    if price < 25:
+        step = 0.5
+    elif price < 200:
+        step = 1.0
+    else:
+        step = 5.0
+    return max(0.5, round(price / step) * step)
 
 
 def run_recurring_options_backtest(
@@ -72,6 +77,8 @@ def run_recurring_options_backtest(
             symbol=symbol, start_date=lookback_start, end_date=end_date, timeframe="1d"
         )
         start_ts = pd.Timestamp(start_date)
+        if full_df.index.tz is not None and start_ts.tzinfo is None:
+            start_ts = start_ts.tz_localize(full_df.index.tz)
         pre_entry_closes = full_df.loc[full_df.index < start_ts, "close"]
         df = full_df.loc[full_df.index >= start_ts].copy()
     else:
@@ -175,7 +182,9 @@ def run_recurring_options_backtest(
         # 2. Mark-to-market active cycle
         elapsed = int((ts - cycle_entry_ts).days) if cycle_entry_ts is not None else 0
         dte_rem = max(dte - elapsed, 0)
-        mark = price_option_legs(active_legs, spot=spot, elapsed_days=elapsed, default_iv=iv_now)
+        mark = price_option_legs(
+            active_legs, spot=spot, elapsed_days=elapsed, default_iv=iv_now, override_iv=iv_now
+        )
         curr_opt_val = mark["value"]
         cycle_pnl = curr_opt_val - cycle_initial_val
 

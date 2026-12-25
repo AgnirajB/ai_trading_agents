@@ -19,7 +19,11 @@ from trading_platform.models import (
 from trading_platform.risk import RiskConfig, RiskManager
 from trading_platform.strategies import BaseStrategy, create_strategy
 
-from .metrics import compute_performance_metrics
+from .metrics import compute_performance_metrics, periods_per_year_for_timeframe
+
+
+def _format_bar_ts(ts: pd.Timestamp, is_intraday: bool) -> str:
+    return ts.isoformat(timespec="minutes") if is_intraday else str(ts.date())
 
 
 def run_backtest(
@@ -75,6 +79,8 @@ def run_backtest(
     if len(df) < 2:
         raise ValueError(f"Insufficient bars ({len(df)}) to backtest {symbol}.")
 
+    is_intraday = timeframe.strip().lower() not in ("1d", "1wk", "1mo")
+
     cash = float(initial_capital)
     shares = 0
     entry_price = 0.0
@@ -94,7 +100,7 @@ def run_backtest(
     for idx in range(len(df)):
         window = df.iloc[: idx + 1]
         bar = window.iloc[-1]
-        bar_date = str(window.index[-1].date())
+        bar_date = _format_bar_ts(window.index[-1], is_intraday)
         close = float(bar["close"])
         exited_this_bar = False
 
@@ -113,7 +119,8 @@ def run_backtest(
                 total_fees = entry_fees + exit_fees
                 proceeds = shares * fill_price - exit_fees
                 pnl = (fill_price - entry_price) * shares - total_fees
-                ret_pct = ((fill_price / entry_price) - 1.0) * 100.0
+                cost_basis = entry_price * shares + entry_fees
+                ret_pct = (pnl / cost_basis) * 100.0 if cost_basis > 0 else 0.0
                 cash += proceeds
                 trades.append(
                     TradeRecord(
@@ -149,7 +156,8 @@ def run_backtest(
                 exit_fees = shares * comm_per_share
                 total_fees = entry_fees + exit_fees
                 pnl = (fill_price - entry_price) * shares - total_fees
-                ret_pct = ((fill_price / entry_price) - 1.0) * 100.0
+                cost_basis = entry_price * shares + entry_fees
+                ret_pct = (pnl / cost_basis) * 100.0 if cost_basis > 0 else 0.0
                 cash += shares * fill_price - exit_fees
                 trades.append(
                     TradeRecord(
@@ -203,7 +211,8 @@ def run_backtest(
                 exit_fees = shares * comm_per_share
                 total_fees = entry_fees + exit_fees
                 pnl = (fill_price - entry_price) * shares - total_fees
-                ret_pct = ((fill_price / entry_price) - 1.0) * 100.0
+                cost_basis = entry_price * shares + entry_fees
+                ret_pct = (pnl / cost_basis) * 100.0 if cost_basis > 0 else 0.0
                 cash += shares * fill_price - exit_fees
                 trades.append(
                     TradeRecord(
@@ -244,9 +253,10 @@ def run_backtest(
     # Mark open position at final bar for trade ledger transparency
     if shares > 0:
         final_close = float(df["close"].iloc[-1])
-        final_date = str(df.index[-1].date())
-        unrealized_pnl = (final_close - entry_price) * shares
-        unrealized_ret = ((final_close / entry_price) - 1.0) * 100.0
+        final_date = _format_bar_ts(df.index[-1], is_intraday)
+        unrealized_pnl = (final_close - entry_price) * shares - entry_fees
+        cost_basis = entry_price * shares + entry_fees
+        unrealized_ret = (unrealized_pnl / cost_basis) * 100.0 if cost_basis > 0 else 0.0
         trades.append(
             TradeRecord(
                 entry_date=entry_date,
@@ -259,7 +269,7 @@ def run_backtest(
                 exit_price=round(final_close, 4),
                 pnl=round(unrealized_pnl, 2),
                 return_pct=round(unrealized_ret, 2),
-                fees=0.0,
+                fees=round(entry_fees, 2),
                 reason="Mark-to-Market End of Simulation",
             )
         )
@@ -270,6 +280,7 @@ def run_backtest(
         equity_curve=equity_curve,
         trades=trades,
         benchmark_return_pct=benchmark_return_pct,
+        periods_per_year=periods_per_year_for_timeframe(timeframe),
     )
 
     return BacktestResult(

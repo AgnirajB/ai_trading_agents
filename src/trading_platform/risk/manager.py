@@ -73,10 +73,13 @@ class RiskManager:
         sl = stop_loss_pct if stop_loss_pct is not None else self.config.default_stop_loss_pct
         tp = take_profit_pct if take_profit_pct is not None else self.config.default_take_profit_pct
 
-        if side.upper() == "LONG":
+        side_upper = side.strip().upper()
+        if side_upper == "LONG":
             ret = (current_price - entry_price) / entry_price
-        else:
+        elif side_upper == "SHORT":
             ret = (entry_price - current_price) / entry_price
+        else:
+            raise ValueError(f"Unsupported side '{side}'. Must be 'LONG' or 'SHORT'.")
 
         if sl and sl > 0 and ret <= -sl:
             return f"Stop-Loss Triggered ({ret * 100:.2f}%)"
