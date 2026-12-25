@@ -188,3 +188,31 @@ def test_p1_p2_fastapi_heatmap_and_journal_endpoints():
 
     lb_resp = client.get("/journal/leaderboard")
     assert lb_resp.status_code == 200
+
+
+def test_cli_subcommands_parse_and_skill_file_valid():
+    from pathlib import Path
+
+    from trading_platform.cli import build_parser
+
+    parser = build_parser()
+    for argv in [
+        ["backtest", "--symbol", "AAPL"],
+        ["compare", "--symbol", "AAPL"],
+        ["portfolio", "--symbols", "SPY", "QQQ", "--mode", "momentum_rotation"],
+        ["what-if-equity", "--symbol", "NVDA"],
+        ["what-if-options", "--symbol", "AAPL", "--preset", "iron_condor"],
+        ["options-heatmap", "--spot", "220", "--iv-shift", "-0.30"],
+        ["options-backtest", "--symbol", "SPY", "--strategy-type", "wheel"],
+        ["walk-forward", "--symbol", "AAPL", "--strategy", "sma_crossover"],
+        ["custom-rule", "--symbol", "MSFT", "--rule", "Buy when RSI < 35"],
+        ["ai-committee", "--symbol", "NVDA"],
+        ["leaderboard", "--sort-by", "sharpe_ratio"],
+    ]:
+        parsed = parser.parse_args(argv)
+        assert parsed.command == argv[0]
+
+    root_skill = Path("SKILL.md").read_text(encoding="utf-8")
+    agent_skill = Path(".agents/skills/ai-trading-platform/SKILL.md").read_text(encoding="utf-8")
+    assert root_skill == agent_skill
+    assert root_skill.startswith("---\nname: ai-trading-platform\n")

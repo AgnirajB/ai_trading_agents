@@ -81,6 +81,14 @@ Copy `mcp/mcp_config.example.json` into your MCP client config (Claude Desktop /
 }
 ```
 
+## Use as an AI Agent Skill (Claude, OpenAI Codex, Cursor, Antigravity)
+
+This repository includes a portable, Agent Skills–compliant [`SKILL.md`](./SKILL.md) (also mirrored at [`.agents/skills/ai-trading-platform/SKILL.md`](./.agents/skills/ai-trading-platform/SKILL.md)) so AI coding and research agents can operate the platform directly with built-in paper-only guardrails:
+
+- **OpenAI Codex CLI / Antigravity / Cursor:** Auto-discovered from `.agents/skills/ai-trading-platform/SKILL.md` when working in this repo (or install globally with `npx skills add AgnirajB/ai_trading_agents`).
+- **Claude Code:** Copy `SKILL.md` into `.claude/skills/ai-trading-platform/SKILL.md` or `~/.claude/skills/ai-trading-platform/SKILL.md` (or run `npx skills add AgnirajB/ai_trading_agents`).
+- **Claude.ai / ChatGPT Custom GPTs / Projects:** Upload `SKILL.md` as skill/project instructions alongside your local MCP or REST API server.
+
 ## Running Tests
 
 ```bash
